@@ -210,7 +210,8 @@ async function cmdStart(flags: Flags, forceOpenEditor = false) {
   }
 
   if (flags.service) log(L(`서비스 모드로 시작 (포트 ${port})`, `Started as a service (port ${port})`));
-  else await printBanner(server, created, flags.dryRun);
+  // --no-open also keeps System Settings closed (useful for scripted or test runs).
+  else await printBanner(server, created && !flags.noOpen, flags.dryRun);
 
   if (!flags.service && (forceOpenEditor || (created && !flags.noOpen))) openInBrowser(`http://localhost:${port}/edit`);
 

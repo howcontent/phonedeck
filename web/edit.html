@@ -4,6 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <link rel="icon" href="/icon-192.png" />
+    <link rel="stylesheet" href="/keys.css" />
     <link rel="stylesheet" href="/edit.css" />
     <title>PhoneDeck Editor</title>
   </head>
@@ -34,8 +35,10 @@
 
         <section class="card">
           <h3 data-i18n="layoutTitle"></h3>
-          <label class="field inline"><span data-i18n="columns"></span><input id="columns" type="number" min="1" max="8" /></label>
-          <label class="field inline"><span data-i18n="landscapeColumns"></span><input id="landscape-columns" type="number" min="1" max="12" /></label>
+          <label class="field inline"><span data-i18n="columns"></span><select id="columns"></select></label>
+          <label class="field inline"><span data-i18n="landscapeColumns"></span><select id="landscape-columns"></select></label>
+          <label class="check"><input id="knob-on" type="checkbox" /><span data-i18n="knob"></span></label>
+          <p class="muted small" data-i18n="layoutHelp"></p>
           <p class="muted small" id="config-path"></p>
         </section>
       </aside>
@@ -50,7 +53,11 @@
             <button id="import-shortcuts" class="btn ghost small" data-i18n="importShortcuts" hidden></button>
           </div>
         </div>
-        <div class="phone">
+        <div class="orient" id="orient">
+          <button type="button" data-o="portrait" class="on" data-i18n="portrait"></button>
+          <button type="button" data-o="landscape" data-i18n="landscape"></button>
+        </div>
+        <div class="phone" id="phone">
           <div class="phone-screen">
             <div id="grid" class="grid"></div>
           </div>

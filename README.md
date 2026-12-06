@@ -42,6 +42,14 @@ npm install -g phonedeck
 
 After that, just tap the **PhoneDeck** icon.
 
+## On the phone
+
+- **Backlit keys**: each key looks like a small LCD button: a built-in icon, your own picture, an emoji, or just text ("BRB", "LIVE").
+- **Volume dial**: turn the dial in the corner to change the computer's volume, tap it to mute. It shows the current level.
+- **Page buttons**: the numbered buttons under the keys switch pages, or swipe sideways.
+- **Portrait and landscape**: turn the phone and the keys rearrange to fill the screen (Auto picks the column count that gives the biggest keys).
+- **Full screen**: the ⛶ button hides the browser bars on Android. On iPhone, Safari can't go full screen: add PhoneDeck to the home screen and open it from there, which also hides the bars.
+
 ### Permissions on first run
 
 | | What | Why |
@@ -77,7 +85,33 @@ phonedeck stop            stop the server
 - **▶ Test on this computer** runs a key without the phone.
 - On macOS, **⚡ Import Mac Shortcuts** turns the Shortcuts you already have into keys.
 
+- **Look**: pick a built-in icon (about 280, searchable), a **picture**, an emoji, or text only. Choose the key colour, or colour only the icon on a dark key, and put the name at the bottom, at the top, or hide it.
+- **Pictures**: drag an image onto a key, paste one (⌘V / Ctrl+V), or pick a file. PNG, JPG, WebP and GIF (GIFs keep animating). Pictures are shrunk to 512 px and stored in `~/.phonedeck/images`.
+- **Layout**: set the number of columns for portrait and landscape (Auto recommended), switch the preview between portrait and landscape, and turn the volume dial on or off.
+
 Config lives in `~/.phonedeck/config.yaml`. Hand edits are picked up live too.
+
+```yaml
+columns: auto            # portrait columns: auto or 1–8
+landscapeColumns: auto   # landscape columns: auto or 1–12
+knob: true               # volume dial on the phone
+pages:
+  - id: main
+    name: Main
+    buttons:
+      - id: 1c51bfef
+        label: Copy
+        glyph: copy               # built-in icon
+        color: "#2f6bff"
+        colorMode: icon           # optional: colour the icon, keep the key dark
+        labelPos: top             # optional: top | hidden (default bottom)
+        action: { type: hotkey, keys: mod+c }
+      - id: aec9b7ef
+        label: BRB
+        image: fc23d97c….webp     # uploaded picture
+        fit: contain              # optional: show the whole picture (default fills the key)
+        action: { type: text, text: "Be right back" }
+```
 
 ### Actions
 
@@ -125,14 +159,14 @@ PhoneDeck runs commands on your computer, so it's locked down from the start:
 - **Editing is local-only**: the editor and config API answer only on `localhost`, with a Host-header check and a custom header against DNS rebinding and CSRF.
 - Token and config are stored in `~/.phonedeck` readable only by you.
 
-## Platform status (v0.1)
+## Platform status (v0.2)
 
 | | Status |
 |---|---|
 | macOS server | Developed and verified on macOS 26: pairing, editor, command execution, state reading. |
-| Windows server | Implemented, **not yet tested on real hardware**. Reports welcome. |
+| Windows server | Implemented, **not yet tested on real hardware**. Reports welcome. The volume dial changes the volume but can't show the level. |
 | Linux server | Implemented, **not yet tested on real hardware** (X11 + xdotool). |
-| iPhone Safari / Android Chrome | Checked at phone size in a browser; haptics and keep-awake vary by device. |
+| iPhone Safari / Android Chrome | Checked at phone size in a browser, portrait and landscape; haptics, keep-awake and full screen vary by device. |
 
 ## Development
 
@@ -146,6 +180,8 @@ PHONEDECK_HOME=/tmp/pd node dist/cli.js --port 7788   # keep test config separat
 - `src/` – server and CLI (TypeScript; dependencies: `ws`, `yaml`, `qrcode`)
 - `src/actions/` – per-OS executors (`mac.ts`, `windows.ts`, `linux.ts`)
 - `web/` – phone deck (`index.html`, `app.js`) and editor (`edit.html`, `edit.js`), plain JS with no build step
+- `web/keys.js`, `web/keys.css` – how a key is drawn and how the grid is sized, shared by the phone and the editor preview
+- `web/glyphs.json` – the built-in icons, generated from Lucide by `scripts/glyphs.mjs` (see the comment at its top to add icons)
 - The build bundles `web/` into `src/generated/assets.ts`, so the output is self-contained.
 
 ## Roadmap
@@ -154,9 +190,10 @@ PHONEDECK_HOME=/tmp/pd node dist/cli.js --port 7788   # keep test config separat
 - [ ] More live key states (OBS recording, now playing, timers)
 - [ ] Plugins (OBS WebSocket, Spotify, Home Assistant, Claude Code hooks)
 - [ ] Single-binary releases + Homebrew tap + winget
-- [ ] Sliders/dials, long-press actions
+- [ ] Long-press actions, dials you can assign to anything (scroll, zoom, brightness)
+- [ ] Live keys: clock, timer, now playing
 - [ ] Remote access option (Tailscale)
 
 ## License
 
-MIT
+MIT. Built-in icons are from [Lucide](https://lucide.dev) (ISC), see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

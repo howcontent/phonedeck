@@ -165,6 +165,14 @@ if ($null -ne $old) { Set-Clipboard -Value $old }`);
     return undefined; // Windows doesn't expose mute state without COM interop.
   },
 
+  async volumeStep(delta: number) {
+    // Each volume key press moves Windows' volume by 2 points; the level itself isn't readable without COM.
+    const presses = Math.min(50, Math.max(1, Math.round(Math.abs(delta) / 2)));
+    const vk = delta > 0 ? VOLUME_VK.up : VOLUME_VK.down;
+    await ps.exec(Array.from({ length: presses }, () => combo([vk])).join('; '));
+    return undefined;
+  },
+
   async mic(): Promise<boolean> {
     throw new ActionError(L('마이크 토글은 아직 Windows를 지원하지 않아요', 'Mic toggle is not supported on Windows yet'));
   },

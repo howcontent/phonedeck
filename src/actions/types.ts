@@ -6,6 +6,8 @@ export interface LiveStates {
   micMuted?: boolean;
   /** Speaker output muted. */
   outputMuted?: boolean;
+  /** Output volume 0–100, when the platform can read it. */
+  volume?: number;
 }
 
 /** Everything a platform needs to implement. Unsupported features throw ActionError. */
@@ -17,6 +19,8 @@ export interface Executor {
   media(key: MediaKey): Promise<void>;
   /** Returns the new muted state for `mute`, otherwise undefined. */
   volume(op: VolumeOp): Promise<boolean | undefined>;
+  /** Turn the output volume by `delta` percent points; returns the new level when known. */
+  volumeStep(delta: number): Promise<number | undefined>;
   /** Toggle microphone; returns true when now muted. */
   mic(): Promise<boolean>;
   shortcut(name: string): Promise<void>;

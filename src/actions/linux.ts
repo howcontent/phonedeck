@@ -23,6 +23,16 @@ async function xdotool(args: string[]) {
   await run('xdotool', args);
 }
 
+/** Default output volume in percent (first channel). */
+async function sinkVolume(): Promise<number | undefined> {
+  try {
+    const m = (await pactl(['get-sink-volume', '@DEFAULT_SINK@'])).match(/(\d+)%/);
+    return m ? Number(m[1]) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 async function pactl(args: string[]): Promise<string> {
   if (!(await has('pactl'))) throw new ActionError(L('pactl(PulseAudio/PipeWire)이 필요해요', 'pactl (PulseAudio/PipeWire) is required'));
   return (await run('pactl', args)).stdout;
@@ -68,6 +78,17 @@ export const linuxExecutor: Executor = {
     return undefined;
   },
 
+  async volumeStep(delta: number) {
+    const d = Math.round(delta);
+    await pactl(['set-sink-volume', '@DEFAULT_SINK@', `${d >= 0 ? '+' : '-'}${Math.abs(d)}%`]);
+    const level = await sinkVolume();
+    if (level !== undefined && level > 100) {
+      await pactl(['set-sink-volume', '@DEFAULT_SINK@', '100%']);
+      return 100;
+    }
+    return level;
+  },
+
   async mic() {
     await pactl(['set-source-mute', '@DEFAULT_SOURCE@', 'toggle']);
     return /yes/i.test(await pactl(['get-source-mute', '@DEFAULT_SOURCE@']));
@@ -80,11 +101,12 @@ export const linuxExecutor: Executor = {
   async readStates(): Promise<LiveStates> {
     if (!(await has('pactl'))) return {};
     try {
-      const [sink, source] = await Promise.all([
+      const [sink, source, volume] = await Promise.all([
         pactl(['get-sink-mute', '@DEFAULT_SINK@']),
         pactl(['get-source-mute', '@DEFAULT_SOURCE@']),
+        sinkVolume(),
       ]);
-      return { outputMuted: /yes/i.test(sink), micMuted: /yes/i.test(source) };
+      return { outputMuted: /yes/i.test(sink), micMuted: /yes/i.test(source), volume };
     } catch {
       return {};
     }

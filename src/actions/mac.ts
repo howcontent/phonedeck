@@ -164,16 +164,21 @@ return (not m) as text`);
       if (out === 'na') throw new ActionError(L('이 출력 장치는 음소거를 지원하지 않아요', 'This output device cannot be muted'));
       return out === 'true';
     }
-    const delta = op === 'up' ? 6 : -6;
-    await osa(`set v to output volume of (get volume settings)
+    await macExecutor.volumeStep(op === 'up' ? 6 : -6);
+    return undefined;
+  },
+
+  async volumeStep(delta: number) {
+    const out = await osa(`set v to output volume of (get volume settings)
 if v is missing value then return "na"
-set n to v + (${delta})
+set n to v + (${Math.round(delta)})
 if n > 100 then set n to 100
 if n < 0 then set n to 0
 set volume output volume n
 if n > 0 then set volume output muted false
 return n as text`);
-    return undefined;
+    if (out === 'na') throw new ActionError(L('이 출력 장치는 볼륨을 바꿀 수 없어요', 'This output device has no volume control'));
+    return Number(out);
   },
 
   async mic() {
@@ -207,6 +212,7 @@ return n as text`);
     return {
       outputMuted: v.outputMuted,
       micMuted: v.inputVolume === null ? undefined : v.inputVolume === 0,
+      volume: v.outputVolume ?? undefined,
     };
   },
 

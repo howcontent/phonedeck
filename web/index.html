@@ -7,22 +7,42 @@
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="apple-mobile-web-app-title" content="PhoneDeck" />
-    <meta name="theme-color" content="#0b0d12" />
+    <meta name="theme-color" content="#0d0e11" />
     <meta name="format-detection" content="telephone=no" />
     <link rel="apple-touch-icon" href="/icon-180.png" />
     <link rel="icon" href="/icon-192.png" />
     <link rel="manifest" href="{{MANIFEST}}" />
+    <link rel="stylesheet" href="/keys.css" />
     <link rel="stylesheet" href="/app.css" />
     <title>PhoneDeck</title>
   </head>
   <body>
     <div id="app">
-      <header id="bar">
-        <button id="status" class="status" aria-label="status"><i></i><span id="server-name">PhoneDeck</span></button>
-        <nav id="tabs" aria-label="pages"></nav>
-        <button id="menu-btn" class="icon-btn" aria-label="menu">⋯</button>
-      </header>
-      <main id="pages"></main>
+      <!-- The LCD panel with the keys -->
+      <div id="screen">
+        <main id="pages"></main>
+        <div id="page-flash" class="page-flash" aria-live="polite"></div>
+      </div>
+
+      <!-- Hardware controls: volume dial, page buttons, full screen, menu -->
+      <aside id="dock">
+        <div id="knob" class="knob" role="slider" aria-label="volume" aria-valuemin="0" aria-valuemax="100" hidden>
+          <svg class="knob-ring" viewBox="0 0 100 100" aria-hidden="true">
+            <path class="track" pathLength="100" d="M20.3 79.7 A42 42 0 1 1 79.7 79.7" />
+            <path class="level" pathLength="100" d="M20.3 79.7 A42 42 0 1 1 79.7 79.7" />
+          </svg>
+          <div class="knob-cap"><i class="knob-tick"></i></div>
+          <div class="knob-read"><b id="knob-val">–</b><small id="knob-unit">VOL</small></div>
+        </div>
+        <nav id="tabs" class="page-keys" aria-label="pages"></nav>
+        <div class="tools">
+          <button id="fs-btn" class="hw tool" type="button" aria-label="full screen" hidden></button>
+          <button id="menu-btn" class="hw tool" type="button" aria-label="menu">
+            <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="2" /><circle cx="12" cy="12" r="2" /><circle cx="19" cy="12" r="2" /></svg>
+            <i id="status-led" class="led"></i>
+          </button>
+        </div>
+      </aside>
     </div>
 
     <div id="overlay" hidden>

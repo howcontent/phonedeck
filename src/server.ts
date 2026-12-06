@@ -1,12 +1,13 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
+import path from 'node:path';
 import { WebSocket, WebSocketServer } from 'ws';
 import { describeAction, executeAction, executor } from './actions/index.js';
 import { macAccessibilityTrusted } from './actions/mac.js';
 import type { ActionError } from './actions/types.js';
 import { resetToken, tokenMatches } from './auth.js';
-import { type Action, type DeckConfig, findButton, normalizeConfig, saveConfig } from './config.js';
+import { type Action, type DeckConfig, findButton, IMAGE_RE, normalizeConfig, saveConfig } from './config.js';
 import { assets } from './generated/assets.js';
 import { L } from './i18n.js';
 import { friendlyName, lanAddresses, localName, phoneUrl } from './network.js';
@@ -17,6 +18,13 @@ import { VERSION } from './version.js';
 import YAML from 'yaml';
 
 type ToggleKind = 'mic' | 'outputMute';
+
+/** Live state pushed to phones: toggle keys and the volume dial. */
+interface DeckStates {
+  mic?: boolean;
+  outputMute?: boolean;
+  volume?: number;
+}
 
 interface ClientInfo {
   id: string;
@@ -43,6 +51,32 @@ export interface ServerOptions {
 
 const ICON_SIZES = new Set([180, 192, 512]);
 const MAX_BODY = 1024 * 1024;
+const MAX_IMAGE = 8 * 1024 * 1024;
+const IMAGE_TYPES: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif' };
+
+/** Recognise an upload by its first bytes – never trust the declared type. */
+function imageExt(buf: Buffer): string | null {
+  if (buf.length < 12) return null;
+  if (buf[0] === 0x89 && buf.toString('latin1', 1, 4) === 'PNG') return 'png';
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return 'jpg';
+  if (buf.toString('latin1', 0, 4) === 'GIF8') return 'gif';
+  if (buf.toString('latin1', 0, 4) === 'RIFF' && buf.toString('latin1', 8, 12) === 'WEBP') return 'webp';
+  return null;
+}
+
+/** Built-in key icons (SVG bodies), loaded on first use. */
+let glyphs: Record<string, string> | null = null;
+function glyphSvg(name: string | undefined): string | undefined {
+  if (!name) return undefined;
+  if (!glyphs) {
+    try {
+      glyphs = (JSON.parse(assets['glyphs.json']?.data ?? '{}') as { icons?: Record<string, string> }).icons ?? {};
+    } catch {
+      glyphs = {};
+    }
+  }
+  return glyphs[name];
+}
 
 function toggleKind(a: Action | null): ToggleKind | undefined {
   if (!a) return undefined;
@@ -72,7 +106,12 @@ export class DeckServer {
   private readonly server: http.Server;
   private readonly wss: WebSocketServer;
   private readonly clients = new Map<WebSocket, ClientInfo>();
-  private states: Partial<Record<ToggleKind, boolean>> = {};
+  private states: DeckStates = {};
+  /** Dry-run stand-ins for the dial, so it can be tried without touching the real volume. */
+  private fake: DeckStates = {};
+  private knobDelta = 0;
+  private knobBusy = false;
+  private knobLogTimer?: NodeJS.Timeout;
   private stateTimer?: NodeJS.Timeout;
   private pingTimer?: NodeJS.Timeout;
   private watcher?: fs.FSWatcher;
@@ -135,7 +174,23 @@ export class DeckServer {
       await tryListen('0.0.0.0');
     }
     this.watchConfig();
+    this.cleanImages();
     this.pingTimer = setInterval(() => this.heartbeat(), 20_000);
+  }
+
+  /** Remove pictures no key uses any more (kept for a day in case of undo). */
+  private cleanImages() {
+    try {
+      const used = new Set(this.config.pages.flatMap((p) => p.buttons.map((b) => b?.image).filter(Boolean)));
+      const dayAgo = Date.now() - 24 * 3600 * 1000;
+      for (const f of fs.readdirSync(paths.images)) {
+        if (!IMAGE_RE.test(f) || used.has(f)) continue;
+        const file = path.join(paths.images, f);
+        if (fs.statSync(file).mtimeMs < dayAgo) fs.rmSync(file);
+      }
+    } catch {
+      /* no images folder yet */
+    }
   }
 
   close(): Promise<void> {
@@ -198,6 +253,7 @@ export class DeckServer {
     return {
       columns: this.config.columns,
       landscapeColumns: this.config.landscapeColumns,
+      knob: this.config.knob,
       pages: this.config.pages.map((p) => ({
         id: p.id,
         name: p.name,
@@ -208,7 +264,12 @@ export class DeckServer {
                 id: b.id,
                 label: b.label,
                 icon: b.icon,
+                svg: b.image ? undefined : glyphSvg(b.glyph),
+                image: b.image ? `/img/${b.image}` : undefined,
+                fit: b.fit,
+                labelPos: b.labelPos,
                 color: b.color,
+                colorMode: b.colorMode,
                 kind: b.action?.type ?? null,
                 toggle: toggleKind(b.action),
                 page: b.action?.type === 'page' ? b.action.page : undefined,
@@ -232,7 +293,7 @@ export class DeckServer {
   }
 
   private ensureStatePolling() {
-    const want = this.clients.size > 0 && this.hasToggles();
+    const want = this.clients.size > 0 && (this.hasToggles() || this.config.knob);
     if (want && !this.stateTimer) {
       this.refreshStates();
       this.stateTimer = setInterval(() => this.refreshStates(), 3000);
@@ -247,9 +308,12 @@ export class DeckServer {
     this.pollingStates = true;
     try {
       const s = await executor.readStates();
-      const next: Partial<Record<ToggleKind, boolean>> = {};
+      const next: DeckStates = {};
       if (s.micMuted !== undefined) next.mic = s.micMuted;
       if (s.outputMuted !== undefined) next.outputMute = s.outputMuted;
+      if (s.volume !== undefined) next.volume = s.volume;
+      if (this.opts.dryRun) Object.assign(next, this.fake);
+      if (this.knobBusy || this.knobDelta) return; // a turn in progress already pushes fresher values
       if (JSON.stringify(next) !== JSON.stringify(this.states)) {
         this.states = next;
         this.broadcast({ t: 'states', states: this.states });
@@ -291,6 +355,65 @@ export class DeckServer {
     }
   }
 
+  // ───────────────────────────── volume dial
+
+  /** Turns arrive faster than the OS applies them: coalesce and apply one at a time. */
+  private async turnKnob(ws: WebSocket, delta: number) {
+    this.knobDelta += delta;
+    if (this.knobBusy) return;
+    this.knobBusy = true;
+    try {
+      while (this.knobDelta !== 0) {
+        const d = Math.max(-100, Math.min(100, this.knobDelta));
+        this.knobDelta = 0;
+        let level: number | undefined;
+        if (this.opts.dryRun) {
+          level = Math.max(0, Math.min(100, (this.states.volume ?? 50) + d));
+          this.fake.volume = level;
+          this.fake.outputMute = false;
+          this.states.outputMute = false;
+        } else {
+          level = await executor.volumeStep(d);
+        }
+        if (level !== undefined) this.states.volume = level;
+        this.broadcast({ t: 'states', states: this.states });
+      }
+      clearTimeout(this.knobLogTimer);
+      this.knobLogTimer = setTimeout(() => {
+        const v = this.states.volume;
+        this.opts.log(`🔊 ${L('볼륨', 'Volume')} ${v === undefined ? (delta > 0 ? '▲' : '▼') : `${v}%`}${this.opts.dryRun ? ' (dry-run)' : ''}`);
+      }, 800);
+    } catch (e) {
+      this.knobDelta = 0;
+      const err = e as ActionError;
+      this.opts.log(`✗ ${L('볼륨 다이얼', 'Volume dial')} · ${err.message}`);
+      this.send(ws, { t: 'knobError', error: err.message, hint: err.hint });
+    } finally {
+      this.knobBusy = false;
+    }
+  }
+
+  private async pressKnob(ws: WebSocket) {
+    try {
+      let muted: boolean | undefined;
+      if (this.opts.dryRun) {
+        muted = !this.states.outputMute;
+        this.fake.outputMute = muted;
+      } else {
+        muted = await executor.volume('mute');
+      }
+      if (muted !== undefined) {
+        this.states.outputMute = muted;
+        this.broadcast({ t: 'states', states: this.states });
+      }
+      this.opts.log(`${muted ? '🔇' : '🔊'} ${muted ? L('음소거', 'Muted') : L('음소거 해제', 'Unmuted')}${this.opts.dryRun ? ' (dry-run)' : ''}`);
+    } catch (e) {
+      const err = e as ActionError;
+      this.opts.log(`✗ ${L('음소거', 'Mute')} · ${err.message}`);
+      this.send(ws, { t: 'knobError', error: err.message, hint: err.hint });
+    }
+  }
+
   // ───────────────────────────── websocket
 
   private onClient(ws: WebSocket, req: http.IncomingMessage) {
@@ -310,7 +433,7 @@ export class DeckServer {
     ws.on('pong', () => (info.alive = true));
     ws.on('message', async (data) => {
       info.alive = true;
-      let msg: { t?: string; id?: unknown; rid?: unknown; standalone?: unknown };
+      let msg: { t?: string; id?: unknown; rid?: unknown; standalone?: unknown; delta?: unknown; press?: unknown };
       try {
         msg = JSON.parse(String(data));
       } catch {
@@ -321,6 +444,9 @@ export class DeckServer {
       } else if (msg.t === 'press' && typeof msg.id === 'string' && msg.id.length <= 64) {
         const result = await this.press(msg.id, 'phone');
         this.send(ws, { t: 'result', rid: msg.rid, id: msg.id, ...result });
+      } else if (msg.t === 'knob' && this.config.knob) {
+        if (msg.press === true) await this.pressKnob(ws);
+        else if (typeof msg.delta === 'number' && Number.isFinite(msg.delta) && msg.delta !== 0) await this.turnKnob(ws, Math.round(msg.delta));
       } else if (msg.t === 'ping') {
         this.send(ws, { t: 'pong' });
       }
@@ -360,19 +486,23 @@ export class DeckServer {
   }
 
   private readBody(req: http.IncomingMessage): Promise<string> {
+    return this.readBuffer(req, MAX_BODY).then((b) => b.toString('utf8'));
+  }
+
+  private readBuffer(req: http.IncomingMessage, limit: number): Promise<Buffer> {
     return new Promise((resolve, reject) => {
       let size = 0;
       const chunks: Buffer[] = [];
       req.on('data', (c: Buffer) => {
         size += c.length;
-        if (size > MAX_BODY) {
+        if (size > limit) {
           reject(new Error('body too large'));
           req.destroy();
           return;
         }
         chunks.push(c);
       });
-      req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+      req.on('end', () => resolve(Buffer.concat(chunks)));
       req.on('error', reject);
     });
   }
@@ -443,10 +573,12 @@ export class DeckServer {
           short_name: 'PhoneDeck',
           start_url: start,
           scope: '/',
-          display: 'standalone',
+          // Android launches it without status or navigation bars; iOS treats this as a standalone app.
+          display: 'fullscreen',
+          display_override: ['fullscreen', 'standalone'],
           orientation: 'any',
-          background_color: '#0b0d12',
-          theme_color: '#0b0d12',
+          background_color: '#0d0e11',
+          theme_color: '#0d0e11',
           icons: [
             { src: '/icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
             { src: '/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
@@ -484,6 +616,21 @@ export class DeckServer {
     if (p === '/api/deck') {
       if (!tokenMatches(this.tokenFrom(req, url), this.token)) return this.json(res, 401, { ok: false, error: 'invalid token' });
       return this.json(res, 200, { deck: this.deckPayload(), states: this.states });
+    }
+
+    // Key pictures: the phone needs the token, the editor on this computer doesn't.
+    const img = p.match(/^\/img\/([a-f0-9]{16,64}\.(png|jpg|webp|gif))$/);
+    if (method === 'GET' && img) {
+      if (!this.isLocal(req) && !tokenMatches(this.tokenFrom(req, url), this.token)) return this.json(res, 401, { ok: false, error: 'invalid token' });
+      let data: Buffer;
+      try {
+        data = fs.readFileSync(path.join(paths.images, img[1]));
+      } catch {
+        return this.json(res, 404, { ok: false, error: 'not found' });
+      }
+      res.writeHead(200, { 'Content-Type': IMAGE_TYPES[img[2]], 'Cache-Control': 'private, max-age=31536000, immutable' });
+      res.end(data);
+      return;
     }
 
     const press = p.match(/^\/api\/press\/([A-Za-z0-9_-]{1,64})$/);
@@ -537,6 +684,21 @@ export class DeckServer {
       saveConfig(config);
       this.setConfig(config);
       return this.json(res, 200, { ok: true, config });
+    }
+    if (method === 'POST' && route === 'image') {
+      let buf: Buffer;
+      try {
+        buf = await this.readBuffer(req, MAX_IMAGE);
+      } catch {
+        return this.json(res, 413, { ok: false, error: L('사진이 너무 커요 (최대 8MB)', 'Picture too large (8 MB max)') });
+      }
+      const ext = imageExt(buf);
+      if (!ext) return this.json(res, 400, { ok: false, error: L('PNG, JPG, WebP, GIF만 쓸 수 있어요', 'Use PNG, JPG, WebP or GIF') });
+      const name = `${crypto.createHash('sha256').update(buf).digest('hex').slice(0, 32)}.${ext}`;
+      fs.mkdirSync(paths.images, { recursive: true, mode: 0o700 });
+      const file = path.join(paths.images, name);
+      if (!fs.existsSync(file)) fs.writeFileSync(file, buf, { mode: 0o600 });
+      return this.json(res, 200, { ok: true, name, size: buf.length });
     }
     const test = route.match(/^press\/([A-Za-z0-9_-]{1,64})$/);
     if (method === 'POST' && test) {

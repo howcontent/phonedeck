@@ -39,11 +39,26 @@ export const ACTION_TYPES: ActionType[] = [
   'multi',
 ];
 
+export type ImageFit = 'cover' | 'contain';
+export type LabelPos = 'bottom' | 'top' | 'hidden';
+export type ColorMode = 'background' | 'icon';
+
 export interface Button {
   id: string;
   label: string;
+  /** Emoji or short text. */
   icon: string;
+  /** Built-in icon name (see web/glyphs.json). Wins over `icon`. */
+  glyph?: string;
+  /** Uploaded picture in ~/.phonedeck/images. Wins over `glyph` and `icon`. */
+  image?: string;
+  /** How the picture fills the key (default cover). */
+  fit?: ImageFit;
+  /** Where the label goes (default bottom). */
+  labelPos?: LabelPos;
   color: string;
+  /** Paint the colour on the key (default) or on the icon over a dark key. */
+  colorMode?: ColorMode;
   action: Action | null;
 }
 
@@ -53,11 +68,16 @@ export interface Page {
   buttons: (Button | null)[];
 }
 
+/** A column count, or 'auto' to make the keys as large as the screen allows. */
+export type Columns = number | 'auto';
+
 export interface DeckConfig {
   version: 1;
   port: number;
-  columns: number;
-  landscapeColumns: number;
+  columns: Columns;
+  landscapeColumns: Columns;
+  /** Show the volume dial next to the keys. */
+  knob: boolean;
   pages: Page[];
 }
 
@@ -74,6 +94,9 @@ const int = (v: unknown, def: number, min: number, max: number) => {
 };
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const COLOR_RE = /^#[0-9a-fA-F]{3,8}$/;
+export const GLYPH_RE = /^[a-z0-9][a-z0-9-]{0,47}$/;
+export const IMAGE_RE = /^[a-f0-9]{16,64}\.(png|jpg|webp|gif)$/;
+const columns = (v: unknown, max: number): Columns => (v === 'auto' || v == null || v === '' || v === 0 ? 'auto' : int(v, 3, 1, max));
 
 function normalizeAction(raw: unknown, where: string, errors: string[], depth = 0): Action | null {
   if (raw == null) return null;
@@ -171,13 +194,25 @@ export function normalizeConfig(raw: unknown): NormalizeResult {
       }
       usedButtonIds.add(bid);
       const color = str(b.color, 16);
-      return {
+      const button: Button = {
         id: bid,
         label: str(b.label, 60),
         icon: str(b.icon, 16),
         color: COLOR_RE.test(color) ? color : '',
         action: normalizeAction(b.action, `pages[${pi}].buttons[${bi}]`, errors),
       };
+      // Optional look fields are only written when they differ from the default.
+      const glyph = str(b.glyph, 48);
+      if (glyph && GLYPH_RE.test(glyph)) button.glyph = glyph;
+      const image = str(b.image, 80);
+      if (image) {
+        if (IMAGE_RE.test(image)) button.image = image;
+        else errors.push(`pages[${pi}].buttons[${bi}]: invalid image name "${image}"`);
+      }
+      if (b.fit === 'contain') button.fit = 'contain';
+      if (b.labelPos === 'top' || b.labelPos === 'hidden') button.labelPos = b.labelPos;
+      if (b.colorMode === 'icon') button.colorMode = 'icon';
+      return button;
     });
     return { id, name: str(po.name, 40) || `Page ${pi + 1}`, buttons };
   });
@@ -200,8 +235,9 @@ export function normalizeConfig(raw: unknown): NormalizeResult {
     config: {
       version: 1,
       port: int(r.port, DEFAULT_PORT, 1024, 65535),
-      columns: int(r.columns, 3, 1, 8),
-      landscapeColumns: int(r.landscapeColumns, 5, 1, 12),
+      columns: columns(r.columns, 8),
+      landscapeColumns: columns(r.landscapeColumns, 12),
+      knob: r.knob !== false,
       pages,
     },
     errors,
@@ -225,7 +261,14 @@ const HEADER = () =>
    mic      {}                             마이크 음소거 켜기/끄기 (macOS, Linux)
    shortcut { name: "단축어 이름" }          macOS 단축어 실행
    page     { page: "페이지 id" }            폰 화면의 페이지 이동
-   multi    { steps: [ ...동작, { type: delay, ms: 300 } ] }`,
+   multi    { steps: [ ...동작, { type: delay, ms: 300 } ] }
+ 버튼 모양:
+   glyph: mic              기본 아이콘 (편집기의 아이콘 탭에서 고르기)
+   image: 1a2b….png         올린 사진 (~/.phonedeck/images)
+   fit: contain            사진을 잘리지 않게 (기본은 꽉 채우기)
+   labelPos: top | hidden  이름 위치 (기본 아래)
+   colorMode: icon         색을 배경 대신 아이콘에
+ columns / landscapeColumns: auto 또는 칸 수,  knob: false 로 볼륨 다이얼 숨기기`,
     ` PhoneDeck config
  - The easiest way to edit this is in your browser:  phonedeck edit
  - Manual edits are picked up live and pushed to your phone.
@@ -240,7 +283,14 @@ const HEADER = () =>
    mic      {}                             toggle microphone mute (macOS, Linux)
    shortcut { name: "My Shortcut" }        run a macOS Shortcut
    page     { page: "page id" }            switch page on the phone
-   multi    { steps: [ ...actions, { type: delay, ms: 300 } ] }`,
+   multi    { steps: [ ...actions, { type: delay, ms: 300 } ] }
+ Key look:
+   glyph: mic              built-in icon (pick one in the editor's Icons tab)
+   image: 1a2b….png         uploaded picture (~/.phonedeck/images)
+   fit: contain            show the whole picture (default: fill the key)
+   labelPos: top | hidden  label position (default bottom)
+   colorMode: icon         colour the icon instead of the key
+ columns / landscapeColumns: auto or a number,  knob: false hides the volume dial`,
   );
 
 export function serializeConfig(config: DeckConfig): string {

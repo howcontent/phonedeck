@@ -1,6 +1,6 @@
 {
   "name": "phonedeck",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Turn the phone you already have into a Stream Deck for your computer. No app install: scan a QR code, add to home screen, done.",
   "homepage": "https://github.com/howcontent/phonedeck#readme",
   "repository": {
@@ -18,7 +18,8 @@
     "dist",
     "README.md",
     "README.ko.md",
-    "LICENSE"
+    "LICENSE",
+    "THIRD_PARTY_NOTICES.md"
   ],
   "engines": {
     "node": ">=18.17"

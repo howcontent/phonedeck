@@ -1,5 +1,6 @@
 // PhoneDeck – phone client. Plain JavaScript, no build step.
 // Connects to the computer over WebSocket, draws the deck, sends button presses.
+import { fitGrid, PAGE_COLORS, paintKey } from './keys.js';
 
 const $ = (s) => document.querySelector(s);
 const el = (tag, cls) => {
@@ -67,10 +68,13 @@ let fatal = null;
 let firstDeck = true;
 let pongTimer = null;
 
+const appEl = $('#app');
+const screenEl = $('#screen');
 const pagesEl = $('#pages');
 const tabsEl = $('#tabs');
-const statusEl = $('#status');
-const serverNameEl = $('#server-name');
+const statusEl = $('#status-led');
+const knobEl = $('#knob');
+const fsBtn = $('#fs-btn');
 
 // ───────────────────────────── haptics
 let hapticLabel = null;
@@ -78,7 +82,7 @@ function haptic(kind = 'tap') {
   if (!prefs.haptics) return;
   try {
     if (navigator.vibrate) {
-      navigator.vibrate(kind === 'err' ? [18, 50, 18] : 10);
+      navigator.vibrate(kind === 'err' ? [18, 50, 18] : kind === 'tick' ? 4 : 10);
       return;
     }
     if (isIOS) {
@@ -247,6 +251,10 @@ function onMessage(m) {
       states = m.states || {};
       applyStates();
       break;
+    case 'knobError':
+      haptic('err');
+      toast(m.error || T('볼륨을 바꾸지 못했어요', 'Could not change the volume'), true, m.hint);
+      break;
     case 'result': {
       const p = pending.get(m.rid);
       if (!p) break;
@@ -265,9 +273,12 @@ function onMessage(m) {
 }
 
 // ───────────────────────────── rendering
+function imageUrl(src) {
+  return src ? `${src}?k=${encodeURIComponent(token)}` : '';
+}
+
 function render(keepPageId) {
   if (!deck) return;
-  serverNameEl.textContent = deck.server?.name || 'PhoneDeck';
   pagesEl.innerHTML = '';
   for (const page of deck.pages) {
     const sec = el('section', 'page');
@@ -279,8 +290,10 @@ function render(keepPageId) {
   }
   const keep = keepPageId ? deck.pages.findIndex((p) => p.id === keepPageId) : -1;
   current = keep >= 0 ? keep : Math.min(Math.max(0, current), deck.pages.length - 1);
+  knobEl.hidden = !deck.knob;
   renderTabs();
-  layout();
+  lastFit = null;
+  layout(false);
   applyStates();
   scrollToPage(current, false);
 }
@@ -289,58 +302,93 @@ function keyEl(b) {
   const k = el('button', 'key');
   k.type = 'button';
   k.dataset.id = b.id;
-  if (b.color) k.style.setProperty('--c', b.color);
+  paintKey(k, b, { svg: b.svg, img: imageUrl(b.image) });
   if (b.toggle) {
     k.classList.add('toggle');
     k.dataset.toggle = b.toggle;
   }
   if (b.kind === 'page') k.classList.add('link');
-  if (b.icon) {
-    const i = el('span', 'icon');
-    i.textContent = b.icon;
-    k.append(i);
-  } else {
-    k.classList.add('no-icon');
-  }
-  if (b.label || !b.icon) {
-    const l = el('span', 'label');
-    l.textContent = b.label || '·';
-    k.append(l);
-  }
+  k.setAttribute('aria-label', b.label || b.icon || b.id);
+  // Instant "pressed" look on touch; the action itself fires on click.
+  k.addEventListener('pointerdown', () => k.classList.add('down'));
+  for (const ev of ['pointerup', 'pointercancel', 'pointerleave']) k.addEventListener(ev, () => k.classList.remove('down'));
   k.addEventListener('click', () => press(b, k));
   return k;
 }
 
-function layout() {
+// ───────────────────────────── layout: fill the screen in portrait and landscape
+let lastFit = null;
+
+function layout(animate = true) {
   if (!deck) return;
-  const landscape = window.innerWidth > window.innerHeight;
-  const cols = Math.max(1, landscape ? deck.landscapeColumns : deck.columns);
+  const land = window.innerWidth > window.innerHeight;
+  appEl.classList.toggle('land', land);
   const W = pagesEl.clientWidth;
   const H = pagesEl.clientHeight;
-  const gap = Math.round(Math.max(8, Math.min(16, Math.min(W, H) * 0.03)));
-  document.documentElement.style.setProperty('--gap', `${gap}px`);
-  // Same tile size on every page, so muscle memory carries over.
-  const rows = Math.max(1, ...deck.pages.map((p) => Math.ceil(Math.max(1, p.buttons.length) / cols)));
-  let tile = Math.floor(Math.min((W - 28 - gap * (cols - 1)) / cols, (H - 16 - gap * (rows - 1)) / rows));
-  const scroll = tile < 64;
-  tile = Math.min(180, Math.max(64, tile));
+  if (!W || !H) return;
+  const pad = Math.round(Math.max(10, Math.min(20, Math.min(W, H) * 0.04)));
+  // Same key size on every page, so muscle memory carries over.
+  const n = Math.max(1, ...deck.pages.map((p) => p.buttons.length));
+  const setting = land ? deck.landscapeColumns : deck.columns;
+  const fit = fitGrid(n, W - pad * 2, H - pad * 2, { cols: setting === 'auto' ? 0 : Number(setting) || 0 });
+  const same = lastFit && lastFit.cols === fit.cols && Math.abs(lastFit.tile - fit.tile) < 1 && lastFit.gap === fit.gap;
+  if (same) return;
+
+  // FLIP: remember where the keys were, re-lay them out, then glide them to their new spots.
+  const grid = pagesEl.children[current]?.firstChild;
+  const before = animate && lastFit && grid ? rects(grid) : null;
+
+  scrollLockUntil = Date.now() + 120;
+  pagesEl.style.setProperty('--pad', `${pad}px`);
   pagesEl.querySelectorAll('.page').forEach((sec) => {
-    sec.classList.toggle('scroll', scroll);
-    const grid = sec.firstChild;
-    grid.style.gridTemplateColumns = `repeat(${cols}, ${tile}px)`;
-    grid.style.gridAutoRows = `${tile}px`;
-    grid.style.setProperty('--icon', `${Math.round(tile * 0.36)}px`);
-    grid.style.setProperty('--label', `${Math.max(10, Math.min(15, Math.round(tile * 0.125)))}px`);
+    sec.classList.toggle('scroll', fit.scroll);
+    const g = sec.firstChild;
+    g.style.gridTemplateColumns = `repeat(${fit.cols}, ${fit.tile}px)`;
+    g.style.gridAutoRows = `${fit.tile}px`;
+    g.style.setProperty('--gap', `${fit.gap}px`);
   });
+  lastFit = fit;
+  pagesEl.scrollLeft = current * pagesEl.clientWidth;
+
+  if (before) {
+    const after = rects(grid);
+    for (const [node, a] of after) {
+      const b = before.get(node);
+      if (!b) continue;
+      const dx = b.left - a.left;
+      const dy = b.top - a.top;
+      const s = b.width / a.width;
+      if (Math.abs(dx) < 1 && Math.abs(dy) < 1 && Math.abs(s - 1) < 0.01) continue;
+      node.animate(
+        [{ transformOrigin: 'top left', transform: `translate(${dx}px, ${dy}px) scale(${s})` }, { transformOrigin: 'top left', transform: 'none' }],
+        { duration: 320, easing: 'cubic-bezier(.2,.8,.2,1)' },
+      );
+    }
+  }
+}
+
+/** Key positions relative to the screen panel (which itself moves when the phone rotates). */
+function rects(grid) {
+  const base = screenEl.getBoundingClientRect();
+  const map = new Map();
+  for (const node of grid.children) {
+    const r = node.getBoundingClientRect();
+    map.set(node, { left: r.left - base.left, top: r.top - base.top, width: r.width || 1 });
+  }
+  return map;
 }
 
 function renderTabs() {
   tabsEl.innerHTML = '';
-  if (!deck || deck.pages.length < 2) return;
+  tabsEl.hidden = !deck || deck.pages.length < 2;
+  if (tabsEl.hidden) return;
   deck.pages.forEach((p, i) => {
-    const t = el('button');
+    const t = el('button', 'hw pk');
     t.type = 'button';
-    t.textContent = p.name;
+    t.textContent = String(i + 1);
+    t.title = p.name;
+    t.setAttribute('aria-label', p.name);
+    t.style.setProperty('--led', PAGE_COLORS[i % PAGE_COLORS.length]);
     t.addEventListener('click', () => {
       haptic();
       scrollToPage(i, true);
@@ -350,16 +398,37 @@ function renderTabs() {
   updateTabs();
 }
 
+let flashTimer = null;
+function flashPageName() {
+  const f = $('#page-flash');
+  const p = deck?.pages[current];
+  if (!p || deck.pages.length < 2) return;
+  f.textContent = p.name;
+  f.style.color = PAGE_COLORS[current % PAGE_COLORS.length];
+  f.classList.add('show');
+  clearTimeout(flashTimer);
+  flashTimer = setTimeout(() => f.classList.remove('show'), 900);
+}
+
 function updateTabs() {
   [...tabsEl.children].forEach((t, i) => t.classList.toggle('on', i === current));
-  tabsEl.children[current]?.scrollIntoView({ block: 'nearest', inline: 'center' });
+  // Centre the active page button by hand: scrollIntoView would cancel the page's smooth scroll.
+  const t = tabsEl.children[current];
+  if (t && appEl.classList.contains('land')) tabsEl.scrollTo({ top: t.offsetTop - (tabsEl.clientHeight - t.offsetHeight) / 2 });
+  else if (t) tabsEl.scrollTo({ left: t.offsetLeft - (tabsEl.clientWidth - t.offsetWidth) / 2 });
   sessionStorage.setItem('phonedeck.page', String(current));
 }
 
+// While we scroll the pages ourselves, the in-between positions must not count as a swipe.
+let scrollLockUntil = 0;
+
 function scrollToPage(i, smooth) {
+  const changedPage = i !== current;
   current = i;
+  scrollLockUntil = Date.now() + (smooth ? 800 : 120);
   pagesEl.scrollTo({ left: i * pagesEl.clientWidth, behavior: smooth ? 'smooth' : 'auto' });
   updateTabs();
+  if (smooth && changedPage) flashPageName();
 }
 
 function goToPageId(id) {
@@ -370,10 +439,12 @@ function goToPageId(id) {
 pagesEl.addEventListener(
   'scroll',
   () => {
+    if (Date.now() < scrollLockUntil) return;
     const i = Math.round(pagesEl.scrollLeft / Math.max(1, pagesEl.clientWidth));
     if (i !== current && deck && i < deck.pages.length) {
       current = i;
       updateTabs();
+      flashPageName();
     }
   },
   { passive: true },
@@ -381,7 +452,150 @@ pagesEl.addEventListener(
 
 function applyStates() {
   pagesEl.querySelectorAll('.key.toggle').forEach((k) => k.classList.toggle('active', !!states[k.dataset.toggle]));
+  // While the user is turning the dial, their own value wins over slightly older echoes.
+  if (Date.now() > knob.localUntil) {
+    knob.level = typeof states.volume === 'number' ? states.volume : null;
+    knob.muted = !!states.outputMute;
+  } else if (states.outputMute === true) {
+    knob.muted = true;
+  }
+  drawKnob();
 }
+
+// ───────────────────────────── volume dial
+// Turn it like a real knob (circular drag). Tap to mute. 270° of travel = 0–100 %.
+const DEG_PER_STEP = 2.7;
+const knob = { level: null, muted: false, pending: 0, acc: 0, rot: 0, sendTimer: 0, localUntil: 0, lastTick: 0 };
+
+function drawKnob() {
+  if (!deck?.knob) return;
+  const known = knob.level !== null;
+  knobEl.classList.toggle('unknown', !known);
+  knobEl.classList.toggle('muted', knob.muted);
+  const lvl = known ? knob.level : 0;
+  const levelEl = knobEl.querySelector('.level');
+  levelEl.style.strokeDasharray = known ? `${lvl} 100` : '';
+  levelEl.style.opacity = known && (knob.muted || lvl === 0) ? '0' : '';
+  const rot = known ? -135 + (270 * lvl) / 100 : knob.rot;
+  knobEl.querySelector('.knob-cap').style.setProperty('--rot', `${rot}deg`);
+  $('#knob-val').textContent = knob.muted ? 'MUTE' : known ? String(lvl) : '';
+  $('#knob-unit').textContent = knob.muted ? '' : 'VOL';
+  knobEl.setAttribute('aria-valuenow', known ? String(lvl) : '');
+}
+
+function turnKnob(deg) {
+  knob.acc += deg / DEG_PER_STEP;
+  const step = Math.trunc(knob.acc);
+  if (!step) return;
+  knob.acc -= step;
+  if (knob.level !== null) {
+    const next = Math.max(0, Math.min(100, knob.level + step));
+    if (next === knob.level && !knob.muted) return; // already at the end stop
+    knob.level = next;
+  }
+  knob.rot += step * DEG_PER_STEP;
+  knob.muted = false;
+  knob.pending += step;
+  knob.localUntil = Date.now() + 900;
+  drawKnob();
+  const now = Date.now();
+  if (now - knob.lastTick > 45) {
+    knob.lastTick = now;
+    haptic('tick');
+  }
+  if (!knob.sendTimer) knob.sendTimer = setTimeout(flushKnob, 70);
+}
+
+function flushKnob() {
+  clearTimeout(knob.sendTimer);
+  knob.sendTimer = 0;
+  if (!knob.pending) return;
+  if (!connected || !ws) {
+    knob.pending = 0;
+    return toast(T('컴퓨터와 연결되어 있지 않아요', 'Not connected to your computer'), true);
+  }
+  ws.send(JSON.stringify({ t: 'knob', delta: knob.pending }));
+  knob.pending = 0;
+}
+
+(function setupKnob() {
+  let drag = null;
+  knobEl.addEventListener('pointerdown', (e) => {
+    const r = knobEl.getBoundingClientRect();
+    const cx = r.left + r.width / 2;
+    const cy = r.top + r.height / 2;
+    drag = { id: e.pointerId, cx, cy, x: e.clientX, y: e.clientY, a: Math.atan2(e.clientY - cy, e.clientX - cx), moved: false, t: performance.now() };
+    knobEl.setPointerCapture(e.pointerId);
+    knobEl.classList.add('grab');
+    if (prefs.wake) applyWake();
+  });
+  knobEl.addEventListener('pointermove', (e) => {
+    if (!drag || e.pointerId !== drag.id) return;
+    if (Math.hypot(e.clientX - drag.x, e.clientY - drag.y) > 6) drag.moved = true;
+    const dx = e.clientX - drag.cx;
+    const dy = e.clientY - drag.cy;
+    if (Math.hypot(dx, dy) < 12) return; // angles jump around the centre
+    const a = Math.atan2(dy, dx);
+    let d = a - drag.a;
+    if (d > Math.PI) d -= 2 * Math.PI;
+    if (d < -Math.PI) d += 2 * Math.PI;
+    drag.a = a;
+    turnKnob((d * 180) / Math.PI);
+  });
+  const end = (e) => {
+    if (!drag || e.pointerId !== drag.id) return;
+    const tap = !drag.moved && performance.now() - drag.t < 450;
+    drag = null;
+    knobEl.classList.remove('grab');
+    flushKnob();
+    if (tap) pressKnob();
+  };
+  knobEl.addEventListener('pointerup', end);
+  knobEl.addEventListener('pointercancel', end);
+})();
+
+function pressKnob() {
+  haptic();
+  if (!connected || !ws) return toast(T('컴퓨터와 연결되어 있지 않아요', 'Not connected to your computer'), true);
+  ws.send(JSON.stringify({ t: 'knob', press: true }));
+}
+
+// ───────────────────────────── full screen
+const docEl = document.documentElement;
+const canFullscreen = () => !!(document.fullscreenEnabled || document.webkitFullscreenEnabled);
+const inFullscreen = () => !!(document.fullscreenElement || document.webkitFullscreenElement) || window.matchMedia('(display-mode: fullscreen)').matches;
+const FS_ENTER =
+  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3H5a2 2 0 0 0-2 2v3"/><path d="M21 8V5a2 2 0 0 0-2-2h-3"/><path d="M3 16v3a2 2 0 0 0 2 2h3"/><path d="M16 21h3a2 2 0 0 0 2-2v-3"/></svg>';
+const FS_EXIT =
+  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3v3a2 2 0 0 1-2 2H3"/><path d="M21 8h-3a2 2 0 0 1-2-2V3"/><path d="M3 16h3a2 2 0 0 1 2 2v3"/><path d="M16 21v-3a2 2 0 0 1 2-2h3"/></svg>';
+
+/** iPhone home-screen apps are already full screen; Safari tabs can only get there via "Add to Home Screen". */
+function updateFullscreenButton() {
+  const fullAlready = window.matchMedia('(display-mode: fullscreen)').matches || (isIOS && isStandalone() && !canFullscreen());
+  fsBtn.hidden = fullAlready || (!canFullscreen() && !isIOS);
+  const on = !!(document.fullscreenElement || document.webkitFullscreenElement);
+  fsBtn.innerHTML = on ? FS_EXIT : FS_ENTER;
+  fsBtn.setAttribute('aria-label', on ? T('전체 화면 끝내기', 'Exit full screen') : T('전체 화면', 'Full screen'));
+}
+
+function toggleFullscreen() {
+  haptic();
+  if (canFullscreen()) {
+    if (document.fullscreenElement || document.webkitFullscreenElement) {
+      (document.exitFullscreen || document.webkitExitFullscreen)?.call(document);
+    } else {
+      const req = docEl.requestFullscreen || docEl.webkitRequestFullscreen;
+      Promise.resolve(req?.call(docEl, { navigationUI: 'hide' })).catch(() => toast(T('전체 화면을 켤 수 없어요', 'Full screen is not available'), true));
+    }
+    return;
+  }
+  // iPhone Safari has no full screen for web pages: the home-screen app is the full-screen mode.
+  showInstall(true, true);
+}
+fsBtn.addEventListener('click', toggleFullscreen);
+document.addEventListener('fullscreenchange', updateFullscreenButton);
+document.addEventListener('webkitfullscreenchange', updateFullscreenButton);
+updateFullscreenButton();
 
 // ───────────────────────────── pressing
 function flash(k, cls) {
@@ -588,10 +802,14 @@ function installSteps() {
   ];
 }
 
-function showInstall(force = false) {
+function showInstall(force = false, forFullscreen = false) {
   openSheet(
-    `<h3>${T('홈 화면에 추가하기', 'Add to your home screen')}</h3>
-     <p class="sub">${T('앱 설치 없이, 아이콘 하나로 바로 여는 스트림 덱이 돼요.', 'No app install – it becomes a one-tap Stream Deck.')}</p>
+    `<h3>${forFullscreen ? T('전체 화면으로 쓰려면', 'To use it full screen') : T('홈 화면에 추가하기', 'Add to your home screen')}</h3>
+     <p class="sub">${
+       forFullscreen
+         ? T('iPhone Safari는 웹 페이지를 전체 화면으로 띄울 수 없어요. 홈 화면에 추가해서 열면 주소창 없이 화면 전체를 써요.', 'iPhone Safari can’t show web pages full screen. Added to the home screen, PhoneDeck opens without the address bar and uses the whole screen.')
+         : T('앱 설치 없이, 아이콘 하나로 바로 여는 스트림 덱이 돼요.', 'No app install – it becomes a one-tap Stream Deck.')
+     }</p>
      <ol class="steps">${installSteps().map((s) => `<li>${s}</li>`).join('')}</ol>
      <div class="sheet-actions">
        ${force ? '' : `<button class="btn ghost" data-act="never">${T('다시 보지 않기', 'Don’t show again')}</button>`}
@@ -618,14 +836,13 @@ function maybeShowInstall() {
 
 function showMenu() {
   const s = deck?.server;
-  const canFullscreen = !isIOS && document.fullscreenEnabled;
   const sw = (on) => `<button class="switch ${on ? 'on' : ''}" role="switch" aria-checked="${on}"></button>`;
   openSheet(
     `<h3>${esc(s?.name || 'PhoneDeck')}</h3>
      <p class="sub">${connected ? T('연결됨', 'Connected') : T('연결 안 됨', 'Not connected')} · ${esc(location.host)}${s ? ` · v${esc(s.version)}` : ''}</p>
      <div class="row" data-pref="wake"><div>${T('화면 켜 두기', 'Keep screen on')}<small>${T('덱을 보는 동안 화면이 꺼지지 않게 해요', 'Stops the screen from sleeping while the deck is open')}</small></div>${sw(prefs.wake)}</div>
      <div class="row" data-pref="haptics"><div>${T('진동 피드백', 'Haptic feedback')}<small>${T('버튼을 누를 때 톡 하고 진동해요', 'A light tap when you press a key')}</small></div>${sw(prefs.haptics)}</div>
-     ${canFullscreen ? `<div class="row"><div>${T('전체 화면', 'Full screen')}<small>${T('주소창과 상태 막대를 숨겨요', 'Hide the address and status bars')}</small></div><button class="btn ghost" data-act="fs">${T('켜기', 'Enter')}</button></div>` : ''}
+     ${!fsBtn.hidden ? `<div class="row"><div>${T('전체 화면', 'Full screen')}<small>${T('주소창과 상태 막대를 숨겨요', 'Hide the address and status bars')}</small></div><button class="btn ghost" data-act="fs">${inFullscreen() ? T('끄기', 'Exit') : T('켜기', 'Enter')}</button></div>` : ''}
      ${!isStandalone() && isMobile ? `<div class="row"><div>${T('홈 화면에 추가하는 방법', 'How to add to home screen')}</div><button class="btn ghost" data-act="install">${T('보기', 'Show')}</button></div>` : ''}
      <div class="row"><div>${T('버튼 편집', 'Edit buttons')}<small>${T('컴퓨터에서 <code>phonedeck edit</code>', 'On your computer: <code>phonedeck edit</code>')}</small></div></div>
      <div class="sheet-actions">
@@ -645,8 +862,8 @@ function showMenu() {
         });
       });
       root.querySelector('[data-act="fs"]')?.addEventListener('click', () => {
-        document.documentElement.requestFullscreen?.({ navigationUI: 'hide' }).catch(() => {});
         closeSheet();
+        toggleFullscreen();
       });
       root.querySelector('[data-act="install"]')?.addEventListener('click', () => showInstall(true));
       root.querySelector('[data-act="reconnect"]').addEventListener('click', () => {
@@ -662,20 +879,22 @@ $('#menu-btn').addEventListener('click', () => {
   haptic();
   showMenu();
 });
-statusEl.addEventListener('click', () => {
-  haptic();
-  showMenu();
-});
 
 // ───────────────────────────── lifecycle
+// Rotation, split view, full screen or the dock changing size all resize the screen panel.
 let resizeRaf = 0;
-window.addEventListener('resize', () => {
+const relayout = () => {
   cancelAnimationFrame(resizeRaf);
   resizeRaf = requestAnimationFrame(() => {
-    layout();
-    scrollToPage(current, false);
+    layout(true);
+    pagesEl.scrollLeft = current * pagesEl.clientWidth;
+    updateFullscreenButton();
   });
-});
+};
+window.addEventListener('resize', relayout);
+window.addEventListener('orientationchange', relayout);
+new ResizeObserver(relayout).observe(screenEl);
+appEl.classList.toggle('land', window.innerWidth > window.innerHeight);
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') {
     checkAlive();

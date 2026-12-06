@@ -23,6 +23,10 @@ export const paths = {
   get logs() {
     return path.join(homeDir(), 'logs');
   },
+  /** Pictures uploaded for keys. */
+  get images() {
+    return path.join(homeDir(), 'images');
+  },
 };
 
 export function ensureHome(): void {

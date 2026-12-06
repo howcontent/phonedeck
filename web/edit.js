@@ -1,4 +1,5 @@
 // PhoneDeck editor – runs only on the computer (http://localhost:<port>/edit).
+import { fitGrid, paintKey } from './keys.js';
 
 const $ = (s, root = document) => root.querySelector(s);
 const el = (tag, props = {}, ...children) => {
@@ -27,6 +28,10 @@ const I18N = {
   layoutTitle: T('화면 배치', 'Layout'),
   columns: T('세로 화면 칸 수', 'Columns (portrait)'),
   landscapeColumns: T('가로 화면 칸 수', 'Columns (landscape)'),
+  knob: T('볼륨 다이얼 표시', 'Show the volume dial'),
+  layoutHelp: T('자동으로 두면 폰을 세로·가로로 돌릴 때마다 버튼이 화면을 꽉 채우도록 칸 수가 바뀌어요.', 'On Auto, the column count changes as you rotate the phone so the keys always fill the screen.'),
+  portrait: T('세로', 'Portrait'),
+  landscape: T('가로', 'Landscape'),
   addPage: T('+ 페이지', '+ Page'),
   renamePage: T('이름 바꾸기', 'Rename'),
   deletePage: T('페이지 삭제', 'Delete page'),
@@ -52,8 +57,10 @@ const ACTIONS = [
 const STEP_ACTIONS = [...ACTIONS.filter(([k]) => k && k !== 'multi'), ['delay', T('⏱️ 기다리기', '⏱️ Wait')]];
 const KIND_BADGE = { hotkey: 'KEY', text: 'TEXT', app: 'APP', url: 'URL', shell: 'CMD', media: 'MEDIA', volume: 'VOL', mic: 'MIC', shortcut: 'SC', page: 'PAGE', multi: 'MULTI' };
 
-const EMOJIS = '📋 📥 ↩️ 📸 🎙️ 🔇 🔊 🔉 ⏯️ ⏮️ ⏭️ 🎥 🎬 🔴 💻 🌐 📝 💬 📧 📅 🔒 🪟 🗂️ ⬇️ 🚀 ⚡ 🧰 🧪 🐞 🔁 ✅ ❌ ☕ 🌙 💡 🎮 🎧 🖥️ ⌨️ 🏠 ⬅️ ➡️ ⭐'.split(' ');
-const COLORS = ['', '#2563eb', '#0d9488', '#16a34a', '#ca8a04', '#ea580c', '#dc2626', '#db2777', '#7c3aed', '#374151', '#0f172a'];
+const EMOJIS = '📋 📥 ↩️ 📸 🎙️ 🔇 🔊 🔉 ⏯️ ⏮️ ⏭️ 🎥 🎬 🔴 💻 🌐 📝 💬 📧 📅 🔒 🪟 🗂️ ⬇️ 🚀 ⚡ 🧰 🧪 🐞 🔁 ✅ ❌ ☕ 🌙 💡 🎮 🎧 🖥️ ⌨️ 🏠 ⬅️ ➡️ ⭐ ❤️ 👍 😂 🎉 🔥 💯 👋 🙏 🍕 🐱'.split(' ');
+const COLORS = ['', '#2f6bff', '#06b6d4', '#0d9488', '#22c55e', '#84cc16', '#eab308', '#f97316', '#ef4444', '#ec4899', '#8b5cf6', '#334155', '#f8fafc'];
+const SVG_OPEN = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">';
+let G = { groups: [], icons: {}, ko: {} }; // built-in icons (glyphs.json)
 
 // ───────────────────────────── state
 let S = null; // server state
@@ -62,6 +69,8 @@ let pageIdx = 0;
 let sel = null; // selected slot index on the current page
 let saveTimer = null;
 let savePromise = Promise.resolve();
+let previewLand = false;
+let lookTab = null; // icon tab the user last opened
 
 const page = () => cfg.pages[pageIdx];
 const selected = () => (sel == null ? null : page().buttons[sel] ?? null);
@@ -159,8 +168,15 @@ function renderSide() {
       ),
     );
   }
-  $('#columns').value = cfg.columns;
-  $('#landscape-columns').value = cfg.landscapeColumns;
+  const fill = (sel, max, value) => {
+    sel.innerHTML = '';
+    sel.append(el('option', { value: 'auto', text: T('자동 (추천)', 'Auto (recommended)') }));
+    for (let i = 1; i <= max; i++) sel.append(el('option', { value: String(i), text: String(i) }));
+    sel.value = String(value);
+  };
+  fill($('#columns'), 8, cfg.columns);
+  fill($('#landscape-columns'), 12, cfg.landscapeColumns);
+  $('#knob-on').checked = cfg.knob !== false;
   $('#config-path').innerHTML = `${T('설정 파일', 'Config file')}: <code>${esc(S.configPath)}</code>`;
   $('#import-shortcuts').hidden = !isMac();
   renderClients(S.clients);
@@ -185,15 +201,25 @@ function renderClients(clients) {
   }
 }
 
+const colValue = (v) => (v === 'auto' ? 'auto' : Number(v));
 $('#columns').addEventListener('change', (e) => {
-  cfg.columns = Math.min(8, Math.max(1, Number(e.target.value) || 3));
-  e.target.value = cfg.columns;
+  cfg.columns = colValue(e.target.value);
   changed();
 });
 $('#landscape-columns').addEventListener('change', (e) => {
-  cfg.landscapeColumns = Math.min(12, Math.max(1, Number(e.target.value) || 5));
-  e.target.value = cfg.landscapeColumns;
+  cfg.landscapeColumns = colValue(e.target.value);
   changed();
+});
+$('#knob-on').addEventListener('change', (e) => {
+  cfg.knob = e.target.checked;
+  changed();
+});
+$('#orient').addEventListener('click', (e) => {
+  const o = e.target.closest('button')?.dataset.o;
+  if (!o) return;
+  previewLand = o === 'landscape';
+  $('#orient').querySelectorAll('button').forEach((b) => b.classList.toggle('on', b.dataset.o === o));
+  renderGrid();
 });
 
 $('#reset-token').addEventListener('click', async () => {
@@ -290,7 +316,7 @@ $('#import-shortcuts').addEventListener('click', async () => {
           onclick: () => {
             const picked = [...list.querySelectorAll('input:checked')].map((i) => i.value);
             for (const name of picked) {
-              page().buttons.push({ id: newId(), icon: '⚡', label: name.slice(0, 60), color: '#7c3aed', action: { type: 'shortcut', name } });
+              page().buttons.push({ id: newId(), icon: '', glyph: 'zap', label: name.slice(0, 60), color: '#8b5cf6', action: { type: 'shortcut', name } });
             }
             closeModal();
             if (picked.length) {
@@ -307,22 +333,49 @@ $('#import-shortcuts').addEventListener('click', async () => {
 // ───────────────────────────── grid preview
 let dragFrom = null;
 
+function previewSize() {
+  // A typical phone screen (minus the dock), so "auto" picks what the phone will pick.
+  return previewLand ? { W: 620, H: 300 } : { W: 330, H: 560 };
+}
+
+function previewColumns() {
+  const setting = previewLand ? cfg.landscapeColumns : cfg.columns;
+  if (setting !== 'auto') return Number(setting) || 3;
+  const n = Math.max(1, ...cfg.pages.map((p) => p.buttons.length));
+  const { W, H } = previewSize();
+  return fitGrid(n, W, H).cols;
+}
+
 function renderGrid() {
   const grid = $('#grid');
   grid.innerHTML = '';
-  grid.style.gridTemplateColumns = `repeat(${cfg.columns}, 1fr)`;
+  $('#phone').classList.toggle('land', previewLand);
+  grid.style.gridTemplateColumns = `repeat(${previewColumns()}, minmax(0, 1fr))`;
   const buttons = page().buttons;
 
   const dropOn = (node, index) => {
     node.addEventListener('dragover', (e) => {
-      if (dragFrom == null) return;
+      const file = [...(e.dataTransfer?.items || [])].some((i) => i.kind === 'file');
+      if (dragFrom == null && !file) return;
       e.preventDefault();
       node.classList.add('drop-target');
     });
     node.addEventListener('dragleave', () => node.classList.remove('drop-target'));
-    node.addEventListener('drop', (e) => {
+    node.addEventListener('drop', async (e) => {
       e.preventDefault();
       node.classList.remove('drop-target');
+      // A picture dropped from the desktop becomes that key's image.
+      const file = [...(e.dataTransfer?.files || [])].find((f) => f.type.startsWith('image/'));
+      if (file && dragFrom == null) {
+        let b = page().buttons[index];
+        if (!b) {
+          addButton(index, false);
+          b = page().buttons[index];
+        }
+        sel = index;
+        await setPicture(b, file);
+        return;
+      }
       if (dragFrom == null || dragFrom === index) return;
       const list = page().buttons;
       if (index >= list.length) {
@@ -346,50 +399,102 @@ function renderGrid() {
       grid.append(slot);
       return;
     }
-    const key = el(
-      'div',
-      {
-        class: `key${i === sel ? ' sel' : ''}`,
-        draggable: 'true',
-        onclick: () => {
-          sel = i;
-          renderGrid();
-          renderInspector();
-        },
-        ondragstart: (e) => {
-          dragFrom = i;
-          e.dataTransfer.effectAllowed = 'move';
-          key.classList.add('dragging');
-        },
-        ondragend: () => {
-          dragFrom = null;
-          key.classList.remove('dragging');
-        },
+    const key = el('div', {
+      class: `key${i === sel ? ' sel' : ''}`,
+      draggable: 'true',
+      onclick: () => {
+        sel = i;
+        renderGrid();
+        renderInspector();
       },
-      b.icon ? el('span', { class: 'icon', text: b.icon }) : null,
-      el('span', { class: 'label', text: b.label || (b.icon ? '' : '·') }),
-      b.action ? el('span', { class: 'kind', text: KIND_BADGE[b.action.type] || '' }) : null,
-    );
-    if (b.color) key.style.setProperty('--c', b.color);
+      ondragstart: (e) => {
+        dragFrom = i;
+        e.dataTransfer.effectAllowed = 'move';
+        key.classList.add('dragging');
+      },
+      ondragend: () => {
+        dragFrom = null;
+        key.classList.remove('dragging');
+      },
+    });
+    paintKey(key, b, { svg: b.image ? undefined : G.icons[b.glyph], img: b.image ? `/img/${b.image}` : '' });
+    if (b.action) key.append(el('span', { class: 'kind', text: KIND_BADGE[b.action.type] || '' }));
     dropOn(key, i);
     grid.append(key);
   });
 
-  const add = el('button', { class: 'slot', text: '+', title: T('버튼 추가', 'Add key'), onclick: () => addButton(buttons.length) });
+  const add = el('button', { class: 'slot', text: '+', title: T('버튼 추가 (사진을 끌어다 놓아도 돼요)', 'Add key (or drop a picture)'), onclick: () => addButton(buttons.length) });
   dropOn(add, buttons.length);
   grid.append(add);
 }
 
-function addButton(index) {
-  const b = { id: newId(), icon: '⭐', label: T('새 버튼', 'New key'), color: '#2563eb', action: { type: 'hotkey', keys: '' } };
+function addButton(index, focus = true) {
+  const b = { id: newId(), icon: '', glyph: 'star', label: T('새 버튼', 'New key'), color: '#2f6bff', action: { type: 'hotkey', keys: '' } };
   const list = page().buttons;
   if (index < list.length) list[index] = b;
   else list.push(b);
   sel = index;
   changed();
   renderInspector();
-  setTimeout(() => $('#f-label')?.select(), 0);
+  if (focus) setTimeout(() => $('#f-label')?.select(), 0);
 }
+
+// ───────────────────────────── pictures
+/** Shrink to at most 512 px (keys are small) – GIFs stay as they are so they keep animating. */
+async function preparePicture(file) {
+  if (file.type === 'image/gif' && file.size <= 4 * 1024 * 1024) return file;
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise((resolve, reject) => {
+      const i = new Image();
+      i.onload = () => resolve(i);
+      i.onerror = () => reject(new Error(T('이 파일은 열 수 없어요', 'Cannot open this file')));
+      i.src = url;
+    });
+    const w0 = img.naturalWidth || 512;
+    const h0 = img.naturalHeight || 512;
+    const scale = Math.min(1, 512 / Math.max(w0, h0));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(w0 * scale));
+    canvas.height = Math.max(1, Math.round(h0 * scale));
+    const ctx = canvas.getContext('2d');
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+    const blob = (type, q) => new Promise((r) => canvas.toBlob(r, type, q));
+    const webp = await blob('image/webp', 0.9);
+    return webp && webp.type === 'image/webp' ? webp : await blob('image/png');
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+async function setPicture(b, file) {
+  if (!file?.type.startsWith('image/')) return toast(T('사진 파일을 골라 주세요', 'Choose a picture file'), true);
+  setSaveState(T('사진 올리는 중…', 'Uploading picture…'));
+  try {
+    const body = await preparePicture(file);
+    const r = await fetch('/api/editor/image', { method: 'POST', headers: { 'x-phonedeck': 'editor', 'content-type': body.type || 'application/octet-stream' }, body });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || r.statusText);
+    b.image = j.name;
+    delete b.glyph;
+    b.icon = '';
+    lookTab = 'photo';
+    changed();
+    renderInspector();
+  } catch (e) {
+    setSaveState(`⚠ ${e.message}`, true);
+    toast(e.message, true);
+  }
+}
+
+document.addEventListener('paste', (e) => {
+  const b = selected();
+  const file = [...(e.clipboardData?.files || [])].find((f) => f.type.startsWith('image/'));
+  if (!b || !file || e.target.closest?.('input, textarea')) return;
+  e.preventDefault();
+  setPicture(b, file);
+});
 
 // ───────────────────────────── inspector
 function defaultAction(type) {
@@ -663,31 +768,87 @@ function renderInspector() {
     return;
   }
 
-  // icon + label
-  const icon = el('input', { class: 'icon-input', value: b.icon, maxlength: 16, title: T('이모지나 짧은 글자', 'Emoji or short text') });
-  icon.addEventListener('input', () => {
-    b.icon = icon.value.trim();
-    changed();
-  });
+  const repaint = () => changed();
+
+  // label + position
   const label = el('input', { id: 'f-label', value: b.label, maxlength: 60 });
   label.addEventListener('input', () => {
     b.label = label.value;
-    changed();
+    repaint();
   });
-  const emojis = el(
-    'div',
-    { class: 'emoji-grid' },
-    ...EMOJIS.map((e) =>
-      el('button', {
-        text: e,
-        onclick: () => {
-          b.icon = e;
-          icon.value = e;
-          changed();
-        },
-      }),
-    ),
+  const seg = (options, value, onPick) => {
+    const box = el('div', { class: 'seg' });
+    for (const [v, t] of options) {
+      box.append(
+        el('button', {
+          type: 'button',
+          class: v === value ? 'on' : '',
+          text: t,
+          onclick: () => {
+            box.querySelectorAll('button').forEach((x) => x.classList.toggle('on', x.textContent === t));
+            onPick(v);
+          },
+        }),
+      );
+    }
+    return box;
+  };
+  const labelPos = seg(
+    [['bottom', T('아래', 'Bottom')], ['top', T('위', 'Top')], ['hidden', T('숨김', 'Hidden')]],
+    b.labelPos || 'bottom',
+    (v) => {
+      if (v === 'bottom') delete b.labelPos;
+      else b.labelPos = v;
+      repaint();
+    },
   );
+
+  // big live preview of this key
+  const big = el('div', { class: 'key big-key' });
+  const paintBig = () => paintKey(big, b, { svg: b.image ? undefined : G.icons[b.glyph], img: b.image ? `/img/${b.image}` : '' });
+  paintBig();
+  const repaintAll = () => {
+    paintBig();
+    repaint();
+  };
+  label.addEventListener('input', paintBig);
+
+  // look: icon / emoji / photo / text only
+  const current = b.image ? 'photo' : b.glyph ? 'icon' : b.icon ? 'emoji' : 'text';
+  const tab = lookTab && lookTab !== 'text' && current === 'text' ? lookTab : current;
+  const lookBody = el('div', { class: 'look-body' });
+  const tabs = el('div', { class: 'look-tabs' });
+  const TABS = [
+    ['icon', T('아이콘', 'Icons')],
+    ['photo', T('사진', 'Picture')],
+    ['emoji', T('이모지', 'Emoji')],
+    ['text', T('글자만', 'Text only')],
+  ];
+  const openTab = (id) => {
+    lookTab = id;
+    tabs.querySelectorAll('button').forEach((x) => x.classList.toggle('on', x.dataset.tab === id));
+    lookBody.innerHTML = '';
+    if (id === 'icon') lookBody.append(glyphPicker(b, repaintAll));
+    if (id === 'photo') lookBody.append(photoPicker(b, repaintAll));
+    if (id === 'emoji') lookBody.append(emojiPicker(b, repaintAll));
+    if (id === 'text') {
+      lookBody.append(
+        el('p', { class: 'hint', text: T('아이콘 없이 이름을 크게 보여 줘요. "BRB", "LIVE" 같은 버튼에 좋아요.', 'Shows the label large, without an icon – good for "BRB" or "LIVE".') }),
+        el('button', {
+          class: 'btn ghost small',
+          text: T('글자만 쓰기', 'Use text only'),
+          onclick: () => {
+            delete b.glyph;
+            delete b.image;
+            b.icon = '';
+            repaintAll();
+          },
+        }),
+      );
+    }
+  };
+  for (const [id, t] of TABS) tabs.append(el('button', { type: 'button', 'data-tab': id, text: t, onclick: () => openTab(id) }));
+  openTab(tab);
 
   // colours
   const swatches = el('div', { class: 'swatches' });
@@ -697,24 +858,33 @@ function renderInspector() {
       swatches.append(
         el('button', {
           class: (b.color || '') === c ? 'on' : '',
-          style: `background:${c || '#1f2633'}`,
-          title: c || T('기본', 'Default'),
+          style: `background:${c || '#15171c'}`,
+          title: c || T('검정', 'Black'),
           onclick: () => {
             b.color = c;
             drawSwatches();
-            changed();
+            repaintAll();
           },
         }),
       );
     }
-    const custom = el('input', { type: 'color', value: b.color || '#1f2633' });
+    const custom = el('input', { type: 'color', value: b.color || '#15171c' });
     custom.addEventListener('input', () => {
       b.color = custom.value;
-      changed();
+      repaintAll();
     });
     swatches.append(custom);
   };
   drawSwatches();
+  const colorMode = seg(
+    [['background', T('버튼에 칠하기', 'Fill the key')], ['icon', T('아이콘에 칠하기', 'Colour the icon')]],
+    b.colorMode || 'background',
+    (v) => {
+      if (v === 'icon') b.colorMode = 'icon';
+      else delete b.colorMode;
+      repaintAll();
+    },
+  );
 
   // action
   const typeSel = el('select', {}, ...ACTIONS.map(([v, t]) => el('option', { value: v, text: t })));
@@ -766,9 +936,14 @@ function renderInspector() {
 
   root.append(
     el('h3', { text: T('버튼 설정', 'Key settings') }),
-    el('div', { class: 'icon-row' }, icon, el('label', { class: 'field' }, el('span', { text: T('이름', 'Label') }), label)),
-    emojis,
-    el('div', { class: 'field' }, el('span', { text: T('색상', 'Colour') }), swatches),
+    el(
+      'div',
+      { class: 'icon-row' },
+      big,
+      el('div', {}, el('label', { class: 'field' }, el('span', { text: T('이름', 'Label') }), label), el('div', { class: 'field' }, el('span', { text: T('이름 위치', 'Label position') }), labelPos)),
+    ),
+    el('div', { class: 'field' }, el('span', { text: T('모양', 'Look') }), tabs, lookBody),
+    el('div', { class: 'field' }, el('span', { text: T('색상', 'Colour') }), swatches, colorMode),
     el('label', { class: 'field' }, el('span', { text: T('누르면 할 일', 'When pressed') }), typeSel),
     fields,
     el(
@@ -818,9 +993,135 @@ function renderInspector() {
   );
 }
 
+// ───────────────────────────── look pickers
+function glyphPicker(b, onChange) {
+  const search = el('input', { type: 'search', placeholder: T('아이콘 검색 (예: 마이크, play)', 'Search icons (e.g. mic, play)'), spellcheck: 'false' });
+  const list = el('div', { class: 'glyph-list' });
+  const pick = (name) => {
+    b.glyph = name;
+    delete b.image;
+    b.icon = '';
+    list.querySelectorAll('.on').forEach((x) => x.classList.remove('on'));
+    list.querySelector(`[data-g="${name}"]`)?.classList.add('on');
+    onChange();
+  };
+  const draw = () => {
+    const q = search.value.trim().toLowerCase();
+    const match = (n) => !q || n.includes(q) || (G.ko[n] || '').includes(q);
+    let html = '';
+    for (const g of G.groups) {
+      const names = g.icons.filter(match);
+      if (!names.length) continue;
+      if (!q) html += `<div class="glyph-group">${esc(ko ? g.ko : g.en)}</div>`;
+      html += names.map((n) => `<button type="button" data-g="${n}" title="${n}${G.ko[n] ? ' · ' + esc(G.ko[n]) : ''}" class="${b.glyph === n ? 'on' : ''}">${SVG_OPEN}${G.icons[n]}</svg></button>`).join('');
+    }
+    list.innerHTML = html || `<p class="muted small">${T('찾는 아이콘이 없어요. 영어 이름으로도 찾아보세요.', 'No icon found. Try an English word.')}</p>`;
+  };
+  list.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-g]');
+    if (btn) pick(btn.dataset.g);
+  });
+  search.addEventListener('input', draw);
+  draw();
+  setTimeout(() => list.querySelector('.on')?.scrollIntoView({ block: 'nearest' }), 0);
+  return el('div', {}, search, list);
+}
+
+function emojiPicker(b, onChange) {
+  const input = el('input', { class: 'icon-input', value: b.icon, maxlength: 16, title: T('이모지나 짧은 글자', 'Emoji or short text') });
+  const set = (v) => {
+    b.icon = v;
+    delete b.glyph;
+    delete b.image;
+    onChange();
+  };
+  input.addEventListener('input', () => set(input.value.trim()));
+  const grid = el(
+    'div',
+    { class: 'emoji-grid' },
+    ...EMOJIS.map((e) =>
+      el('button', {
+        type: 'button',
+        text: e,
+        onclick: () => {
+          input.value = e;
+          set(e);
+        },
+      }),
+    ),
+  );
+  return el('div', { class: 'emoji-pick' }, input, grid);
+}
+
+function photoPicker(b, onChange) {
+  const file = el('input', { type: 'file', accept: 'image/*', hidden: true });
+  file.addEventListener('change', () => file.files[0] && setPicture(b, file.files[0]));
+  const drop = el(
+    'div',
+    { class: 'drop', role: 'button', tabindex: '0' },
+    el('b', { text: b.image ? T('다른 사진으로 바꾸기', 'Replace picture') : T('사진 고르기', 'Choose a picture') }),
+    el('span', { class: 'muted small', text: T('끌어다 놓거나 붙여넣기(⌘V)도 돼요 · PNG, JPG, GIF, WebP', 'Or drag it here, or paste (⌘V) · PNG, JPG, GIF, WebP') }),
+  );
+  drop.addEventListener('click', () => file.click());
+  drop.addEventListener('keydown', (e) => (e.key === 'Enter' || e.key === ' ') && file.click());
+  drop.addEventListener('dragover', (e) => {
+    e.preventDefault();
+    drop.classList.add('over');
+  });
+  drop.addEventListener('dragleave', () => drop.classList.remove('over'));
+  drop.addEventListener('drop', (e) => {
+    e.preventDefault();
+    drop.classList.remove('over');
+    const f = [...e.dataTransfer.files].find((x) => x.type.startsWith('image/'));
+    if (f) setPicture(b, f);
+  });
+  const box = el('div', {}, drop, file);
+  if (b.image) {
+    const fit = el('div', { class: 'seg' });
+    for (const [v, t] of [['cover', T('꽉 채우기', 'Fill')], ['contain', T('전체 보이기', 'Fit')]]) {
+      fit.append(
+        el('button', {
+          type: 'button',
+          class: (b.fit || 'cover') === v ? 'on' : '',
+          text: t,
+          onclick: () => {
+            if (v === 'contain') b.fit = 'contain';
+            else delete b.fit;
+            fit.querySelectorAll('button').forEach((x) => x.classList.toggle('on', x.textContent === t));
+            onChange();
+          },
+        }),
+      );
+    }
+    box.append(
+      el(
+        'div',
+        { class: 'photo-row' },
+        fit,
+        el('button', {
+          class: 'btn ghost small danger',
+          text: T('사진 빼기', 'Remove picture'),
+          onclick: () => {
+            delete b.image;
+            delete b.fit;
+            b.glyph = 'image';
+            lookTab = 'icon';
+            onChange();
+            renderInspector();
+          },
+        }),
+      ),
+      el('p', { class: 'hint', text: T('GIF는 움직이는 그대로 보여요. "전체 보이기"는 로고처럼 잘리면 안 되는 그림에 좋아요.', 'GIFs keep animating. "Fit" is best for logos that must not be cropped.') }),
+    );
+  }
+  return box;
+}
+
 // ───────────────────────────── boot
 async function load() {
-  S = await api('GET', 'state');
+  const [state, glyphs] = await Promise.all([api('GET', 'state'), fetch('/glyphs.json').then((r) => r.json()).catch(() => null)]);
+  S = state;
+  if (glyphs) G = glyphs;
   cfg = S.config;
   pageIdx = Math.min(pageIdx, cfg.pages.length - 1);
   renderSide();
