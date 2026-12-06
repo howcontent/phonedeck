@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="PhoneDeck" />
+    <meta name="theme-color" content="#0b0d12" />
+    <meta name="format-detection" content="telephone=no" />
+    <link rel="apple-touch-icon" href="/icon-180.png" />
+    <link rel="icon" href="/icon-192.png" />
+    <link rel="manifest" href="{{MANIFEST}}" />
+    <link rel="stylesheet" href="/app.css" />
+    <title>PhoneDeck</title>
+  </head>
+  <body>
+    <div id="app">
+      <header id="bar">
+        <button id="status" class="status" aria-label="status"><i></i><span id="server-name">PhoneDeck</span></button>
+        <nav id="tabs" aria-label="pages"></nav>
+        <button id="menu-btn" class="icon-btn" aria-label="menu">⋯</button>
+      </header>
+      <main id="pages"></main>
+    </div>
+
+    <div id="overlay" hidden>
+      <div class="overlay-card">
+        <div class="spinner" id="overlay-spinner"></div>
+        <h2 id="overlay-title"></h2>
+        <p id="overlay-text"></p>
+        <ul id="overlay-list"></ul>
+        <button id="overlay-retry" class="btn"></button>
+      </div>
+    </div>
+
+    <div id="sheet" class="sheet" hidden>
+      <div class="sheet-card" role="dialog">
+        <div class="sheet-handle"></div>
+        <div id="sheet-body"></div>
+      </div>
+    </div>
+
+    <div id="toast" role="status" aria-live="polite"></div>
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>

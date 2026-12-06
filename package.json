@@ -1,0 +1,57 @@
+{
+  "name": "phonedeck",
+  "version": "0.1.0",
+  "description": "Turn the phone you already have into a Stream Deck for your computer. No app install: scan a QR code, add to home screen, done.",
+  "homepage": "https://github.com/howcontent/phonedeck#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/howcontent/phonedeck.git"
+  },
+  "bugs": {
+    "url": "https://github.com/howcontent/phonedeck/issues"
+  },
+  "type": "module",
+  "bin": {
+    "phonedeck": "dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "README.ko.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=18.17"
+  },
+  "scripts": {
+    "build:assets": "node scripts/build-assets.mjs",
+    "build": "node scripts/build-assets.mjs && tsc -p tsconfig.json && node scripts/postbuild.mjs",
+    "dev": "npm run build && node dist/cli.js start --dry-run",
+    "typecheck": "node scripts/build-assets.mjs && tsc -p tsconfig.json --noEmit",
+    "prepublishOnly": "npm run build"
+  },
+  "keywords": [
+    "stream deck",
+    "streamdeck",
+    "macro",
+    "remote",
+    "pwa",
+    "iphone",
+    "android",
+    "macos",
+    "windows",
+    "shortcuts"
+  ],
+  "license": "MIT",
+  "dependencies": {
+    "qrcode": "^1.5.4",
+    "ws": "^8.18.0",
+    "yaml": "^2.6.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "@types/qrcode": "^1.5.5",
+    "@types/ws": "^8.5.13",
+    "typescript": "^5.7.0"
+  }
+}
